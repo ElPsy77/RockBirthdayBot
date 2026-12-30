@@ -359,7 +359,7 @@ describe("RockBirthdayBot Worker", () => {
     expect(tgCalls.find((c) => c.method === "sendMessage")?.body.text).toContain("участников группы");
     expect(sheetCalls).toHaveLength(0);
 
-    // 3. Real member 888 sends /start register then their birthday "15.04.2005"
+    // 3. Real member 888 sends /start register -> receives Bot API 10.4 HTML Widget
     tgCalls.length = 0;
     await postWebhook({
       update_id: 12,
@@ -369,18 +369,30 @@ describe("RockBirthdayBot Worker", () => {
         text: "/start register",
       },
     });
-    expect(tgCalls.find((c) => c.method === "sendMessage")?.body.text).toContain("ДД.ММ.ГГГГ");
+    expect(tgCalls.find((c) => c.method === "sendWidget")?.body.allow_queries).toBe(true);
 
+    // 4. Member submits birthday via widget_query -> saves to Sheet, answers query, updates widget chat_data
     tgCalls.length = 0;
+    sheetCalls.length = 0;
     await postWebhook({
       update_id: 13,
-      message: {
-        chat: { id: 888, type: "private" },
+      widget_query: {
+        id: "wq-1",
         from: { id: 888, first_name: "Иван", last_name: "Петров", username: "ivan_p" },
-        text: "15.04.2005",
+        chat: { id: 888, type: "private" },
+        message_id: 50,
+        data: "bday:15.04.2005",
       },
     });
     expect(sheetCalls.some((c) => c.method === "POST" && c.url.includes(":append"))).toBe(true);
-    expect(tgCalls.find((c) => c.method === "sendMessage")?.body.text).toContain("15.04.2005");
+    expect(tgCalls.find((c) => c.method === "answerWidgetQuery")?.body).toEqual({
+      widget_query_id: "wq-1",
+      data: JSON.stringify({ ok: true, date: "15.04.2005" }),
+    });
+    expect(tgCalls.find((c) => c.method === "editMessageWidgetData")?.body).toEqual({
+      chat_id: 888,
+      message_id: 50,
+      chat_data: JSON.stringify({ saved: "15.04.2005" }),
+    });
   });
 });

@@ -285,14 +285,78 @@ export async function sendDirectMessage(
   userId: number,
   htmlText: string,
   fetchImpl: typeof fetch = fetch,
+  replyMarkup?: InlineKeyboardMarkup,
+): Promise<boolean> {
+  const payload: Record<string, unknown> = {
+    chat_id: userId,
+    text: htmlText,
+    parse_mode: "HTML",
+  };
+  if (replyMarkup) {
+    payload.reply_markup = replyMarkup;
+  }
+  const res = await callTelegramApi(token, "sendMessage", payload, fetchImpl);
+  return res.ok;
+}
+
+/**
+ * Bot API 10.4 sendWidget (private chats in production):
+ * Always includes a caption fallback for clients without widget support.
+ */
+export async function sendBirthdayWidget(
+  token: string,
+  userId: number,
+  html: string,
+  caption: string,
+  chatData?: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  const payload: Record<string, unknown> = {
+    chat_id: userId,
+    html,
+    caption,
+    parse_mode: "HTML",
+    allow_queries: true,
+  };
+  if (chatData) {
+    payload.chat_data = chatData;
+  }
+  const res = await callTelegramApi(token, "sendWidget", payload, fetchImpl);
+  return res.ok;
+}
+
+export async function answerWidgetQuery(
+  token: string,
+  widgetQueryId: string,
+  data: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  const res = await callTelegramApi<boolean>(
+    token,
+    "answerWidgetQuery",
+    {
+      widget_query_id: widgetQueryId,
+      data,
+    },
+    fetchImpl,
+  );
+  return res.ok;
+}
+
+export async function editMessageWidgetData(
+  token: string,
+  chatId: number | string,
+  messageId: number,
+  chatData: string,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<boolean> {
   const res = await callTelegramApi(
     token,
-    "sendMessage",
+    "editMessageWidgetData",
     {
-      chat_id: userId,
-      text: htmlText,
-      parse_mode: "HTML",
+      chat_id: chatId,
+      message_id: messageId,
+      chat_data: chatData,
     },
     fetchImpl,
   );

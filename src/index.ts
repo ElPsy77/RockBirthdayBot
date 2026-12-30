@@ -2,9 +2,12 @@ import { getGoogleAccessToken, SHEETS_READWRITE_SCOPE } from "./clients/google-a
 import { fetchSheetData, upsertMemberBirthday } from "./clients/google-sheets";
 import {
   answerCallbackQuery,
+  answerWidgetQuery,
   editMessageReplyMarkup,
+  editMessageWidgetData,
   isGroupMember,
   sendBirthdayCard,
+  sendBirthdayWidget,
   sendDirectMessage,
   sendEphemeralWelcome,
   setBirthdayReaction,
@@ -21,6 +24,8 @@ import {
   buildCongratsKeyboard,
   buildRichBirthdayMessage,
 } from "./domain/formatter";
+import { buildBirthdayWidgetHtml } from "./domain/widget";
+import { buildBirthdayMiniAppHtml, verifyTelegramInitData } from "./domain/webapp";
 import type { Env } from "./env";
 
 const ACTIVE_TAGS_KV_KEY = "active_tags";
@@ -50,6 +55,13 @@ interface TelegramWebhookUpdate {
       message_id: number;
       chat: { id: number };
     };
+  };
+  widget_query?: {
+    id: string;
+    from: TelegramUser;
+    chat?: { id: number; type: string };
+    message_id?: number;
+    data?: string;
   };
   chat_member?: {
     chat: { id: number; type: string };
@@ -326,6 +338,7 @@ async function handleChatMemberUpdate(
 async function handlePrivateMessage(
   update: TelegramWebhookUpdate,
   env: Env,
+  origin: string,
   fetchImpl: typeof fetch,
 ): Promise<Response> {
   const msg = update.message;
@@ -363,15 +376,36 @@ async function handlePrivateMessage(
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;");
-    await sendDirectMessage(
+    const widgetCaption =
+      `Привет, <b>${safeFirst}</b>! 🎂\n` +
+      `Выбери свою дату рождения в виджете выше или просто напиши её сюда в формате <code>ДД.ММ.ГГГГ</code> (например, <code>15.04.2005</code>).`;
+
+    const widgetHtml = buildBirthdayWidgetHtml(user.first_name || "друг");
+    const sentWidget = await sendBirthdayWidget(
       env.TELEGRAM_BOT_TOKEN,
       user.id,
-      `Привет, <b>${safeFirst}</b>! 🎂\n\n` +
-        `Отправь свою дату рождения в формате <code>ДД.ММ.ГГГГ</code> (например, <code>15.04.2005</code>).\n` +
-        `Если не хочешь указывать год — можно просто <code>ДД.ММ</code>.\n\n` +
-        `<i>Ты можешь добавить или обновить только свою запись — чужие данные недоступны.</i>`,
+      widgetHtml,
+      widgetCaption,
+      undefined,
       fetchImpl,
     );
+    if (!sentWidget) {
+      const miniAppUrl = `${origin}/app/birthday`;
+      const fallbackText =
+        `Привет, <b>${safeFirst}</b>! 🎂\n` +
+        `Нажми кнопку ниже, чтобы выбрать свою дату рождения, или просто напиши её сюда в формате <code>ДД.ММ.ГГГГ</code> (например, <code>15.04.2005</code>).`;
+      await sendDirectMessage(env.TELEGRAM_BOT_TOKEN, user.id, fallbackText, fetchImpl, {
+        inline_keyboard: [
+          [
+            {
+              text: "🎂 Выбрать дату рождения",
+              web_app: { url: miniAppUrl },
+              style: "success",
+            },
+          ],
+        ],
+      });
+    }
     return new Response("ok", { status: 200 });
   }
 
@@ -424,6 +458,166 @@ async function handlePrivateMessage(
   return new Response("ok", { status: 200 });
 }
 
+async function handleWidgetQuery(
+  update: TelegramWebhookUpdate,
+  env: Env,
+  fetchImpl: typeof fetch,
+): Promise<Response> {
+  const q = update.widget_query;
+  if (!q) return new Response("ok", { status: 200 });
+
+  const user = q.from;
+  const rawData = (q.data ?? "").trim();
+  if (!rawData.startsWith("bday:")) {
+    await answerWidgetQuery(
+      env.TELEGRAM_BOT_TOKEN,
+      q.id,
+      JSON.stringify({ ok: false, error: "Неизвестный запрос" }),
+      fetchImpl,
+    );
+    return new Response("ok", { status: 200 });
+  }
+
+  const isMember = await isGroupMember(
+    env.TELEGRAM_BOT_TOKEN,
+    env.TELEGRAM_CHAT_ID,
+    user.id,
+    fetchImpl,
+  );
+  if (!isMember) {
+    await answerWidgetQuery(
+      env.TELEGRAM_BOT_TOKEN,
+      q.id,
+      JSON.stringify({ ok: false, error: "Только для участников группы Rock" }),
+      fetchImpl,
+    );
+    return new Response("ok", { status: 200 });
+  }
+
+  const today = getAlmatyDate(Date.now());
+  const parsedDate = parseUserBirthdayInput(rawData.slice("bday:".length), today.year);
+  if (!parsedDate) {
+    await answerWidgetQuery(
+      env.TELEGRAM_BOT_TOKEN,
+      q.id,
+      JSON.stringify({ ok: false, error: "Некорректная дата" }),
+      fetchImpl,
+    );
+    return new Response("ok", { status: 200 });
+  }
+
+  const fullName = [user.first_name, user.last_name].filter(Boolean).join(" ").trim() || "Участник";
+  const accessToken = await getGoogleAccessToken(
+    env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+    env.GOOGLE_PRIVATE_KEY,
+    fetchImpl,
+    SHEETS_READWRITE_SCOPE,
+  );
+  await upsertMemberBirthday(
+    env.GOOGLE_SHEET_ID,
+    accessToken,
+    {
+      name: fullName,
+      username: user.username,
+      dateFormatted: parsedDate,
+      telegramId: user.id,
+    },
+    fetchImpl,
+  );
+
+  await answerWidgetQuery(
+    env.TELEGRAM_BOT_TOKEN,
+    q.id,
+    JSON.stringify({ ok: true, date: parsedDate }),
+    fetchImpl,
+  );
+
+  if (q.chat?.id !== undefined && q.message_id !== undefined) {
+    await editMessageWidgetData(
+      env.TELEGRAM_BOT_TOKEN,
+      q.chat.id,
+      q.message_id,
+      JSON.stringify({ saved: parsedDate }),
+      fetchImpl,
+    );
+  }
+
+  return new Response("ok", { status: 200 });
+}
+
+async function handleMiniAppBirthdaySave(
+  request: Request,
+  env: Env,
+  fetchImpl: typeof fetch,
+): Promise<Response> {
+  let body: { initData?: string; birthday?: string };
+  try {
+    body = (await request.json()) as { initData?: string; birthday?: string };
+  } catch {
+    return Response.json({ ok: false, error: "Некорректный запрос" }, { status: 400 });
+  }
+
+  const user = await verifyTelegramInitData(body.initData ?? "", env.TELEGRAM_BOT_TOKEN);
+  if (!user) {
+    return Response.json(
+      { ok: false, error: "Открой форму из Telegram-бота, чтобы сохранить дату." },
+      { status: 401 },
+    );
+  }
+
+  const isMember = await isGroupMember(
+    env.TELEGRAM_BOT_TOKEN,
+    env.TELEGRAM_CHAT_ID,
+    user.id,
+    fetchImpl,
+  );
+  if (!isMember) {
+    return Response.json(
+      { ok: false, error: "Доступно только для участников группы молодёжки Rock." },
+      { status: 403 },
+    );
+  }
+
+  const today = getAlmatyDate(Date.now());
+  const parsedDate = parseUserBirthdayInput(body.birthday ?? "", today.year);
+  if (!parsedDate) {
+    return Response.json({ ok: false, error: "Некорректная дата рождения." }, { status: 400 });
+  }
+
+  const fullName = [user.first_name, user.last_name].filter(Boolean).join(" ").trim() || "Участник";
+  const accessToken = await getGoogleAccessToken(
+    env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+    env.GOOGLE_PRIVATE_KEY,
+    fetchImpl,
+    SHEETS_READWRITE_SCOPE,
+  );
+  const res = await upsertMemberBirthday(
+    env.GOOGLE_SHEET_ID,
+    accessToken,
+    {
+      name: fullName,
+      username: user.username,
+      dateFormatted: parsedDate,
+      telegramId: user.id,
+    },
+    fetchImpl,
+  );
+
+  if (env.BIRTHDAY_KV) {
+    await env.BIRTHDAY_KV.delete(`awaiting_bday:${user.id}`);
+  }
+
+  const actionText = res.action === "updated" ? "Обновил твою дату" : "Записал твою дату";
+  await sendDirectMessage(
+    env.TELEGRAM_BOT_TOKEN,
+    user.id,
+    `✅ ${actionText}: <b>${parsedDate}</b>! Спасибо 💛`,
+    fetchImpl,
+  );
+
+  return Response.json({ ok: true, date: parsedDate, action: res.action });
+}
+
 export function createWorkerHandler(options: WorkerOptions = {}) {
   const fetchImpl = options.fetchImpl ?? fetch;
   const interMessageDelayMs = options.interMessageDelayMs ?? 400;
@@ -450,6 +644,20 @@ export function createWorkerHandler(options: WorkerOptions = {}) {
         return Response.json({ ok: true, service: "rock-birthday-bot" });
       }
 
+      if (url.pathname === "/app/birthday" && request.method === "GET") {
+        return new Response(buildBirthdayMiniAppHtml(), {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+
+      if (url.pathname === "/api/birthday" && request.method === "POST") {
+        return handleMiniAppBirthdaySave(request, env, fetchImpl);
+      }
+
       if (url.pathname === "/webhook" && request.method === "POST") {
         if (env.TELEGRAM_WEBHOOK_SECRET) {
           const headerSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token") ?? "";
@@ -461,11 +669,14 @@ export function createWorkerHandler(options: WorkerOptions = {}) {
         if (update.callback_query) {
           return handleCongratsCallback(update, env, fetchImpl);
         }
+        if (update.widget_query) {
+          return handleWidgetQuery(update, env, fetchImpl);
+        }
         if (update.chat_member) {
           return handleChatMemberUpdate(update, env, fetchImpl);
         }
         if (update.message) {
-          return handlePrivateMessage(update, env, fetchImpl);
+          return handlePrivateMessage(update, env, url.origin, fetchImpl);
         }
         return new Response("ok", { status: 200 });
       }
