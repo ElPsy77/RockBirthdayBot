@@ -1,5 +1,6 @@
 const GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token";
-const SHEETS_READONLY_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly";
+export const SHEETS_READONLY_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly";
+export const SHEETS_READWRITE_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
 
 function base64UrlEncode(bytes: Uint8Array): string {
   let binary = "";
@@ -42,6 +43,7 @@ export async function getGoogleAccessToken(
   serviceAccountEmail: string,
   rawPrivateKeyPem: string,
   fetchImpl: typeof fetch = fetch,
+  scope: string = SHEETS_READONLY_SCOPE,
 ): Promise<string> {
   const pem = normalizePrivateKeyPem(rawPrivateKeyPem);
   const derBytes = pemToDerBytes(pem);
@@ -58,7 +60,7 @@ export async function getGoogleAccessToken(
   const header = base64UrlEncodeJson({ alg: "RS256", typ: "JWT" });
   const claims = base64UrlEncodeJson({
     iss: serviceAccountEmail.trim(),
-    scope: SHEETS_READONLY_SCOPE,
+    scope,
     aud: GOOGLE_TOKEN_URI,
     iat: nowSec,
     exp: nowSec + 3600,

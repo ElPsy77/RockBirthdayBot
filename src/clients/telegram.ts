@@ -217,3 +217,84 @@ export async function answerCallbackQuery(
   );
   return res.ok;
 }
+
+/**
+ * Bot API 10.3 Ephemeral Message: visible ONLY to receiver_user_id inside the group,
+ * keeping the group chat completely clean while inviting the newcomer to DM the bot.
+ */
+export async function sendEphemeralWelcome(
+  token: string,
+  chatId: string,
+  userId: number,
+  firstName: string,
+  botUsername: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  const safeName = firstName.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const cleanBot = botUsername.trim().replace(/^@+/, "");
+  const res = await callTelegramApi(
+    token,
+    "sendMessage",
+    {
+      chat_id: chatId,
+      text:
+        `👋 Привет, <b>${safeName}</b>! Добро пожаловать в молодёжку Rock 💛\n\n` +
+        `Нажми кнопку ниже, чтобы указать свою дату рождения — это личное сообщение видишь только ты.`,
+      parse_mode: "HTML",
+      ephemeral_message_parameters: {
+        receiver_user_id: userId,
+      },
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: "🎂 Указать дату рождения",
+              url: `https://t.me/${cleanBot}?start=register`,
+              style: "primary",
+            },
+          ],
+        ],
+      },
+    },
+    fetchImpl,
+  );
+  return res.ok;
+}
+
+export async function isGroupMember(
+  token: string,
+  chatId: string,
+  userId: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  const res = await callTelegramApi<{ status?: string }>(
+    token,
+    "getChatMember",
+    {
+      chat_id: chatId,
+      user_id: userId,
+    },
+    fetchImpl,
+  );
+  if (!res.ok || !res.result?.status) return false;
+  return ["member", "administrator", "creator", "restricted"].includes(res.result.status);
+}
+
+export async function sendDirectMessage(
+  token: string,
+  userId: number,
+  htmlText: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  const res = await callTelegramApi(
+    token,
+    "sendMessage",
+    {
+      chat_id: userId,
+      text: htmlText,
+      parse_mode: "HTML",
+    },
+    fetchImpl,
+  );
+  return res.ok;
+}

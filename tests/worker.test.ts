@@ -280,4 +280,107 @@ describe("RockBirthdayBot Worker", () => {
       },
     });
   });
+
+  it("sends ephemeral welcome on chat_member join and allows only group members to upsert their own birthday in DM", async () => {
+    const kv = createMemoryKv();
+    const pem = await generateTestPem();
+    const env = makeEnv(kv, pem);
+
+    const tgCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    const sheetCalls: Array<{ method: string; url: string; body?: unknown }> = [];
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url === "https://oauth2.googleapis.com/token") {
+        return new Response(JSON.stringify({ access_token: "ya29.rw" }), { status: 200 });
+      }
+      if (url.includes("sheets.googleapis.com")) {
+        const method = init?.method ?? "GET";
+        sheetCalls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+        if (method === "GET") {
+          return new Response(JSON.stringify({ values: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ updates: { updatedRows: 1 } }), { status: 200 });
+      }
+      if (url.includes("api.telegram.org")) {
+        const method = url.split("/").pop() ?? "";
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        tgCalls.push({ method, body });
+        if (method === "getChatMember") {
+          const isMember = body.user_id === 888;
+          return new Response(
+            JSON.stringify({ ok: true, result: { status: isMember ? "member" : "left" } }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 50 } }), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const worker = createWorkerHandler({ fetchImpl: mockFetch });
+    const ctx = {} as ExecutionContext;
+    const postWebhook = (payload: unknown) =>
+      worker.fetch(
+        new Request("https://worker.dev/webhook", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Telegram-Bot-Api-Secret-Token": "hook-secret",
+          },
+          body: JSON.stringify(payload),
+        }),
+        env,
+        ctx,
+      );
+
+    // 1. New member 888 joins target group -> ephemeral welcome sent ONLY to user 888
+    await postWebhook({
+      update_id: 10,
+      chat_member: {
+        chat: { id: -100999, type: "supergroup" },
+        old_chat_member: { status: "left", user: { id: 888, is_bot: false, first_name: "Иван" } },
+        new_chat_member: { status: "member", user: { id: 888, is_bot: false, first_name: "Иван" } },
+      },
+    });
+    expect(tgCalls[0]?.method).toBe("sendMessage");
+    expect(tgCalls[0]?.body.ephemeral_message_parameters).toEqual({ receiver_user_id: 888 });
+
+    // 2. Outsider 999 sends /start register in DM -> rejected, no Sheet call
+    tgCalls.length = 0;
+    await postWebhook({
+      update_id: 11,
+      message: {
+        chat: { id: 999, type: "private" },
+        from: { id: 999, first_name: "Чужой" },
+        text: "/start register",
+      },
+    });
+    expect(tgCalls.find((c) => c.method === "sendMessage")?.body.text).toContain("участников группы");
+    expect(sheetCalls).toHaveLength(0);
+
+    // 3. Real member 888 sends /start register then their birthday "15.04.2005"
+    tgCalls.length = 0;
+    await postWebhook({
+      update_id: 12,
+      message: {
+        chat: { id: 888, type: "private" },
+        from: { id: 888, first_name: "Иван", last_name: "Петров", username: "ivan_p" },
+        text: "/start register",
+      },
+    });
+    expect(tgCalls.find((c) => c.method === "sendMessage")?.body.text).toContain("ДД.ММ.ГГГГ");
+
+    tgCalls.length = 0;
+    await postWebhook({
+      update_id: 13,
+      message: {
+        chat: { id: 888, type: "private" },
+        from: { id: 888, first_name: "Иван", last_name: "Петров", username: "ivan_p" },
+        text: "15.04.2005",
+      },
+    });
+    expect(sheetCalls.some((c) => c.method === "POST" && c.url.includes(":append"))).toBe(true);
+    expect(tgCalls.find((c) => c.method === "sendMessage")?.body.text).toContain("15.04.2005");
+  });
 });

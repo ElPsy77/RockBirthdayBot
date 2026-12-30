@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fetchSheetData } from "../src/clients/google-sheets";
+import { fetchSheetData, upsertMemberBirthday } from "../src/clients/google-sheets";
 
 describe("fetchSheetData", () => {
   it("fetches all 3 sheets in a single values:batchGet request and parses them", async () => {
@@ -66,5 +66,73 @@ describe("fetchSheetData", () => {
     const data = await fetchSheetData("sheet-123", "ya29.token", mockFetch);
     expect(data.verses.length).toBeGreaterThanOrEqual(1);
     expect(data.verses[0]?.reference).toBeTruthy();
+  });
+});
+
+describe("upsertMemberBirthday", () => {
+  it("updates ONLY the row matching telegramId when the user already exists", async () => {
+    const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+
+      if (method === "GET") {
+        return new Response(
+          JSON.stringify({
+            values: [
+              ["Другой", "@other", "01.01.2000", "111"],
+              ["Иван", "@ivan_old", "10.05.2004", "555"],
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ updatedRows: 1 }), { status: 200 });
+    };
+
+    const result = await upsertMemberBirthday(
+      "sheet-123",
+      "ya29.write-token",
+      { name: "Иван Петров", username: "@ivan_new", dateFormatted: "15.04.2005", telegramId: 555 },
+      mockFetch,
+    );
+
+    expect(result).toEqual({ action: "updated", rowNumber: 3 });
+    expect(calls[1]?.method).toBe("PUT");
+    expect(calls[1]?.url).toContain(encodeURIComponent("Именинники!A3:D3"));
+    expect(calls[1]?.body).toEqual({
+      values: [["Иван Петров", "@ivan_new", "15.04.2005", "555"]],
+    });
+  });
+
+  it("appends a new row when telegramId is not yet in the sheet", async () => {
+    const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+
+      if (method === "GET") {
+        return new Response(JSON.stringify({ values: [["Другой", "@other", "01.01.2000", "111"]] }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ updates: { updatedRows: 1 } }), { status: 200 });
+    };
+
+    const result = await upsertMemberBirthday(
+      "sheet-123",
+      "ya29.write-token",
+      { name: "Новичок", username: "@novice", dateFormatted: "20.08.2007", telegramId: 999 },
+      mockFetch,
+    );
+
+    expect(result).toEqual({ action: "appended" });
+    expect(calls[1]?.method).toBe("POST");
+    expect(calls[1]?.url).toContain(":append");
+    expect(calls[1]?.body).toEqual({
+      values: [["Новичок", "@novice", "20.08.2007", "999"]],
+    });
   });
 });

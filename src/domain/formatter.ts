@@ -44,6 +44,9 @@ function formatPersonTitle(person: MatchedBirthday): string {
   if (person.username) {
     return `${safeName} (${escapeHtml(person.username)})`;
   }
+  if (person.telegramId !== undefined) {
+    return `<a href="tg://user?id=${person.telegramId}">${safeName}</a>`;
+  }
   return safeName;
 }
 

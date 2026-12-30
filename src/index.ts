@@ -1,15 +1,19 @@
-import { getGoogleAccessToken } from "./clients/google-auth";
-import { fetchSheetData } from "./clients/google-sheets";
+import { getGoogleAccessToken, SHEETS_READWRITE_SCOPE } from "./clients/google-auth";
+import { fetchSheetData, upsertMemberBirthday } from "./clients/google-sheets";
 import {
   answerCallbackQuery,
   editMessageReplyMarkup,
+  isGroupMember,
   sendBirthdayCard,
+  sendDirectMessage,
+  sendEphemeralWelcome,
   setBirthdayReaction,
   setMemberBirthdayTag,
 } from "./clients/telegram";
 import {
   findTodaysBirthdays,
   getAlmatyDate,
+  parseUserBirthdayInput,
   type CalendarDate,
 } from "./domain/birthdays";
 import {
@@ -22,21 +26,40 @@ import type { Env } from "./env";
 const ACTIVE_TAGS_KV_KEY = "active_tags";
 const BIRTHDAY_MEMBER_TAG = "Именинник"; // Bot API 9.5: 0-16 chars, no emoji allowed
 const CONGRATS_KV_TTL_SEC = 60 * 60 * 24 * 14; // 14 days
+const REGISTER_STATE_TTL_SEC = 60 * 60; // 1 hour
 
 interface WorkerOptions {
   fetchImpl?: typeof fetch;
   interMessageDelayMs?: number;
 }
 
+interface TelegramUser {
+  id: number;
+  is_bot?: boolean;
+  first_name?: string;
+  last_name?: string;
+  username?: string;
+}
+
 interface TelegramWebhookUpdate {
   callback_query?: {
     id: string;
-    from: { id: number; first_name?: string };
+    from: TelegramUser;
     data?: string;
     message?: {
       message_id: number;
       chat: { id: number };
     };
+  };
+  chat_member?: {
+    chat: { id: number; type: string };
+    old_chat_member: { status: string; user: TelegramUser };
+    new_chat_member: { status: string; user: TelegramUser };
+  };
+  message?: {
+    chat: { id: number; type: string };
+    from?: TelegramUser;
+    text?: string;
   };
 }
 
@@ -267,6 +290,140 @@ async function handleCongratsCallback(
   return new Response("ok", { status: 200 });
 }
 
+async function handleChatMemberUpdate(
+  update: TelegramWebhookUpdate,
+  env: Env,
+  fetchImpl: typeof fetch,
+): Promise<Response> {
+  const cm = update.chat_member;
+  if (!cm) return new Response("ok", { status: 200 });
+  if (String(cm.chat.id) !== env.TELEGRAM_CHAT_ID.trim()) {
+    return new Response("ok", { status: 200 });
+  }
+
+  const user = cm.new_chat_member.user;
+  if (user.is_bot) return new Response("ok", { status: 200 });
+
+  const wasOutside = cm.old_chat_member.status === "left" || cm.old_chat_member.status === "kicked";
+  const isNowInside =
+    cm.new_chat_member.status === "member" || cm.new_chat_member.status === "restricted";
+
+  if (wasOutside && isNowInside) {
+    const botUsername = env.TELEGRAM_BOT_USERNAME?.trim() || "RockYouthAlmatyBot";
+    await sendEphemeralWelcome(
+      env.TELEGRAM_BOT_TOKEN,
+      env.TELEGRAM_CHAT_ID,
+      user.id,
+      user.first_name || "друг",
+      botUsername,
+      fetchImpl,
+    );
+  }
+
+  return new Response("ok", { status: 200 });
+}
+
+async function handlePrivateMessage(
+  update: TelegramWebhookUpdate,
+  env: Env,
+  fetchImpl: typeof fetch,
+): Promise<Response> {
+  const msg = update.message;
+  if (!msg || msg.chat.type !== "private" || !msg.from || msg.from.is_bot) {
+    return new Response("ok", { status: 200 });
+  }
+
+  const user = msg.from;
+  const text = (msg.text ?? "").trim();
+  if (!text) return new Response("ok", { status: 200 });
+
+  const isMember = await isGroupMember(
+    env.TELEGRAM_BOT_TOKEN,
+    env.TELEGRAM_CHAT_ID,
+    user.id,
+    fetchImpl,
+  );
+  if (!isMember) {
+    await sendDirectMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      user.id,
+      "Этот бот доступен только для участников группы молодёжки Rock.",
+      fetchImpl,
+    );
+    return new Response("ok", { status: 200 });
+  }
+
+  const stateKey = `awaiting_bday:${user.id}`;
+
+  if (text.startsWith("/start")) {
+    if (env.BIRTHDAY_KV) {
+      await env.BIRTHDAY_KV.put(stateKey, "1", { expirationTtl: REGISTER_STATE_TTL_SEC });
+    }
+    const safeFirst = (user.first_name || "друг")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;");
+    await sendDirectMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      user.id,
+      `Привет, <b>${safeFirst}</b>! 🎂\n\n` +
+        `Отправь свою дату рождения в формате <code>ДД.ММ.ГГГГ</code> (например, <code>15.04.2005</code>).\n` +
+        `Если не хочешь указывать год — можно просто <code>ДД.ММ</code>.\n\n` +
+        `<i>Ты можешь добавить или обновить только свою запись — чужие данные недоступны.</i>`,
+      fetchImpl,
+    );
+    return new Response("ok", { status: 200 });
+  }
+
+  const today = getAlmatyDate(Date.now());
+  const parsedDate = parseUserBirthdayInput(text, today.year);
+  if (!parsedDate) {
+    const isAwaiting = env.BIRTHDAY_KV ? Boolean(await env.BIRTHDAY_KV.get(stateKey)) : true;
+    if (isAwaiting) {
+      await sendDirectMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        user.id,
+        "Не получилось распознать дату 😅\nНапиши, пожалуйста, в формате <code>ДД.ММ.ГГГГ</code> (например, <code>15.04.2005</code>) или <code>ДД.ММ</code>.",
+        fetchImpl,
+      );
+    }
+    return new Response("ok", { status: 200 });
+  }
+
+  const fullName = [user.first_name, user.last_name].filter(Boolean).join(" ").trim() || "Участник";
+  const accessToken = await getGoogleAccessToken(
+    env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+    env.GOOGLE_PRIVATE_KEY,
+    fetchImpl,
+    SHEETS_READWRITE_SCOPE,
+  );
+  const res = await upsertMemberBirthday(
+    env.GOOGLE_SHEET_ID,
+    accessToken,
+    {
+      name: fullName,
+      username: user.username,
+      dateFormatted: parsedDate,
+      telegramId: user.id,
+    },
+    fetchImpl,
+  );
+
+  if (env.BIRTHDAY_KV) {
+    await env.BIRTHDAY_KV.delete(stateKey);
+  }
+
+  const actionText = res.action === "updated" ? "Обновил твою дату" : "Записал твою дату";
+  await sendDirectMessage(
+    env.TELEGRAM_BOT_TOKEN,
+    user.id,
+    `✅ ${actionText}: <b>${parsedDate}</b>! Спасибо 💛`,
+    fetchImpl,
+  );
+
+  return new Response("ok", { status: 200 });
+}
+
 export function createWorkerHandler(options: WorkerOptions = {}) {
   const fetchImpl = options.fetchImpl ?? fetch;
   const interMessageDelayMs = options.interMessageDelayMs ?? 400;
@@ -301,7 +458,16 @@ export function createWorkerHandler(options: WorkerOptions = {}) {
           }
         }
         const update = (await request.json()) as TelegramWebhookUpdate;
-        return handleCongratsCallback(update, env, fetchImpl);
+        if (update.callback_query) {
+          return handleCongratsCallback(update, env, fetchImpl);
+        }
+        if (update.chat_member) {
+          return handleChatMemberUpdate(update, env, fetchImpl);
+        }
+        if (update.message) {
+          return handlePrivateMessage(update, env, fetchImpl);
+        }
+        return new Response("ok", { status: 200 });
       }
 
       if (url.pathname === "/test" && request.method === "POST") {

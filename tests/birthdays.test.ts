@@ -4,6 +4,7 @@ import {
   formatAgeRu,
   getAlmatyDate,
   parseBirthdayRows,
+  parseUserBirthdayInput,
   type BirthdayEntry,
 } from "../src/domain/birthdays";
 
@@ -98,5 +99,20 @@ describe("formatAgeRu", () => {
     expect(formatAgeRu(22)).toBe("22 года");
     expect(formatAgeRu(25)).toBe("25 лет");
     expect(formatAgeRu(30)).toBe("30 лет");
+  });
+});
+
+describe("parseUserBirthdayInput", () => {
+  it("accepts valid DD.MM.YYYY and DD.MM formats", () => {
+    expect(parseUserBirthdayInput("15.04.2005", 2026)).toBe("15.04.2005");
+    expect(parseUserBirthdayInput("5.4.2001", 2026)).toBe("05.04.2001");
+    expect(parseUserBirthdayInput("09.07", 2026)).toBe("09.07");
+  });
+
+  it("rejects invalid dates and implausible birth years like current year 2026", () => {
+    expect(parseUserBirthdayInput("31.02.2005", 2026)).toBeNull();
+    expect(parseUserBirthdayInput("09.07.2026", 2026)).toBeNull();
+    expect(parseUserBirthdayInput("15.04.1900", 2026)).toBeNull();
+    expect(parseUserBirthdayInput("привет", 2026)).toBeNull();
   });
 });

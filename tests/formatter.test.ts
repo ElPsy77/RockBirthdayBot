@@ -44,6 +44,14 @@ describe("buildBirthdayCaption", () => {
     expect(caption).not.toContain("()");
   });
 
+  it("uses clickable tg://user?id mention when username is missing but telegramId is present", () => {
+    const caption = buildBirthdayCaption(
+      { name: "Мандро Анфиса", day: 9, month: 7, telegramId: 622133818, age: 20 },
+      sampleVerse,
+    );
+    expect(caption).toContain('<a href="tg://user?id=622133818">Мандро Анфиса</a>');
+  });
+
   it("truncates safely within Telegram 1024-character photo caption limit", () => {
     const longVerse: VerseEntry = {
       greeting: "А".repeat(600),

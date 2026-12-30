@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  isGroupMember,
   sendBirthdayCard,
+  sendEphemeralWelcome,
   setBirthdayReaction,
   setMemberBirthdayTag,
 } from "../src/clients/telegram";
@@ -140,5 +142,51 @@ describe("setMemberBirthdayTag", () => {
       user_id: 111222333,
       tag: "Именинник",
     });
+  });
+});
+
+describe("sendEphemeralWelcome", () => {
+  it("sends Bot API 10.3 ephemeral message visible only to receiver_user_id with deep-link button", async () => {
+    let payload: Record<string, unknown> = {};
+    const mockFetch: typeof fetch = async (_input, init) => {
+      payload = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 12 } }), { status: 200 });
+    };
+
+    const ok = await sendEphemeralWelcome(
+      "BOT_TOKEN",
+      "-100123",
+      555,
+      "Иван",
+      "RockYouthAlmatyBot",
+      mockFetch,
+    );
+
+    expect(ok).toBe(true);
+    expect(payload.chat_id).toBe("-100123");
+    expect(payload.ephemeral_message_parameters).toEqual({ receiver_user_id: 555 });
+    expect(payload.reply_markup).toEqual({
+      inline_keyboard: [
+        [
+          {
+            text: "🎂 Указать дату рождения",
+            url: "https://t.me/RockYouthAlmatyBot?start=register",
+            style: "primary",
+          },
+        ],
+      ],
+    });
+  });
+});
+
+describe("isGroupMember", () => {
+  it("returns true for member/administrator/creator and false for left/kicked", async () => {
+    const mockMember: typeof fetch = async () =>
+      new Response(JSON.stringify({ ok: true, result: { status: "member" } }), { status: 200 });
+    const mockLeft: typeof fetch = async () =>
+      new Response(JSON.stringify({ ok: true, result: { status: "left" } }), { status: 200 });
+
+    expect(await isGroupMember("BOT_TOKEN", "-100123", 555, mockMember)).toBe(true);
+    expect(await isGroupMember("BOT_TOKEN", "-100123", 999, mockLeft)).toBe(false);
   });
 });

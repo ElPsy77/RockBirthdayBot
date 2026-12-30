@@ -88,3 +88,77 @@ export async function fetchSheetData(
     images: parseImages(imageRows),
   };
 }
+
+export interface UpsertMemberInput {
+  name: string;
+  username?: string;
+  dateFormatted: string;
+  telegramId: number;
+}
+
+export async function upsertMemberBirthday(
+  spreadsheetId: string,
+  accessToken: string,
+  entry: UpsertMemberInput,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ action: "updated"; rowNumber: number } | { action: "appended" }> {
+  const encodedId = encodeURIComponent(spreadsheetId);
+  const readRange = encodeURIComponent("Именинники!A2:D");
+  const readUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodedId}/values/${readRange}?majorDimension=ROWS&valueRenderOption=FORMATTED_VALUE`;
+
+  const readRes = await fetchImpl(readUrl, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: "application/json",
+    },
+  });
+
+  if (!readRes.ok) {
+    throw new Error(`Google Sheets read failed (${readRes.status}): ${await readRes.text()}`);
+  }
+
+  const readJson = (await readRes.json()) as { values?: string[][] };
+  const rows = readJson.values ?? [];
+  const targetIdStr = String(entry.telegramId);
+  const normalizedUsername = entry.username?.trim()
+    ? `@${entry.username.trim().replace(/^@+/, "")}`
+    : "";
+  const rowPayload = [[entry.name.trim(), normalizedUsername, entry.dateFormatted, targetIdStr]];
+
+  // Find ONLY the row owned by this exact telegramId
+  const existingIdx = rows.findIndex((row) => (row[3]?.trim() ?? "") === targetIdStr);
+
+  if (existingIdx !== -1) {
+    const rowNumber = existingIdx + 2; // A2 is index 0
+    const updateRange = encodeURIComponent(`Именинники!A${rowNumber}:D${rowNumber}`);
+    const updateUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodedId}/values/${updateRange}?valueInputOption=USER_ENTERED`;
+    const putRes = await fetchImpl(updateUrl, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ values: rowPayload }),
+    });
+    if (!putRes.ok) {
+      throw new Error(`Google Sheets update failed (${putRes.status}): ${await putRes.text()}`);
+    }
+    return { action: "updated", rowNumber };
+  }
+
+  const appendRange = encodeURIComponent("Именинники!A:D");
+  const appendUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodedId}/values/${appendRange}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+  const postRes = await fetchImpl(appendUrl, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ values: rowPayload }),
+  });
+  if (!postRes.ok) {
+    throw new Error(`Google Sheets append failed (${postRes.status}): ${await postRes.text()}`);
+  }
+  return { action: "appended" };
+}

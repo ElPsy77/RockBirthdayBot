@@ -154,3 +154,20 @@ export function formatAgeRu(age: number): string {
   }
   return `${age} лет`;
 }
+
+export function parseUserBirthdayInput(raw: string, currentYear: number): string | null {
+  const parsed = parseDateCell(raw);
+  if (!parsed) return null;
+
+  const dd = String(parsed.day).padStart(2, "0");
+  const mm = String(parsed.month).padStart(2, "0");
+
+  if (parsed.birthYear !== undefined) {
+    if (parsed.birthYear < 1940 || parsed.birthYear > currentYear - 5) {
+      return null;
+    }
+    return `${dd}.${mm}.${parsed.birthYear}`;
+  }
+
+  return `${dd}.${mm}`;
+}
