@@ -227,7 +227,7 @@ async function handleCongratsCallback(
     return new Response("ok", { status: 200 });
   }
 
-  const kvKey = `congrats:${congratsKey}`;
+  const kvKey = `congrats:${chatId}:${messageId}`;
   const raw = await env.BIRTHDAY_KV.get(kvKey);
   let voters: number[] = [];
   if (raw) {

@@ -242,11 +242,42 @@ describe("RockBirthdayBot Worker", () => {
       },
     });
 
-    // Second click by SAME user 555 -> no editMessageReplyMarkup, toast says already congratulated
+    // Second click by SAME user 555 on same message -> no editMessageReplyMarkup, toast says already congratulated
     tgCalls.length = 0;
     const res2 = await worker.fetch(makeClickReq(555), env, ctx);
     expect(res2.status).toBe(200);
     expect(tgCalls.find((c) => c.method === "editMessageReplyMarkup")).toBeUndefined();
     expect(tgCalls.find((c) => c.method === "answerCallbackQuery")?.body.text).toContain("уже");
+
+    // Click by SAME user 555 on a DIFFERENT message_id (e.g. re-sent test) -> counts independently as 1
+    tgCalls.length = 0;
+    const resOtherMsg = await worker.fetch(
+      new Request("https://worker.dev/webhook", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Telegram-Bot-Api-Secret-Token": "hook-secret",
+        },
+        body: JSON.stringify({
+          update_id: 2,
+          callback_query: {
+            id: "cb-555-msg2",
+            from: { id: 555, first_name: "Елена" },
+            data: "congrats:2026-04-15:0",
+            message: { message_id: 102, chat: { id: -100999 } },
+          },
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(resOtherMsg.status).toBe(200);
+    expect(tgCalls.find((c) => c.method === "editMessageReplyMarkup")?.body).toMatchObject({
+      chat_id: -100999,
+      message_id: 102,
+      reply_markup: {
+        inline_keyboard: [[{ text: "🎉 Поздравить (1)", style: "success" }]],
+      },
+    });
   });
 });
