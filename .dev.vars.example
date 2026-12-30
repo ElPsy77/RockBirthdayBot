@@ -1,0 +1,18 @@
+# Copy to .dev.vars for local development (never commit .dev.vars!)
+TELEGRAM_BOT_TOKEN="123456789:ABCdefGHIjklMNOpqrsTUVwxyz"
+TELEGRAM_CHAT_ID="-1001234567890"
+# Optional: Forum topic ID if the group has Topics enabled
+# TELEGRAM_THREAD_ID="42"
+# Optional: Telegram Webhook secret token (X-Telegram-Bot-Api-Secret-Token)
+TELEGRAM_WEBHOOK_SECRET="replace-with-random-webhook-secret"
+# Optional: Custom emoji ID for the colored inline button (requires bot owner Telegram Premium)
+# TELEGRAM_BUTTON_EMOJI_ID="5310169226856644648"
+# Optional: Footer label for Rich Messages (defaults to "Церковь Rock")
+# GROUP_NAME="Церковь Rock"
+
+GOOGLE_SHEET_ID="1abcDEFghiJKLmnoPQRstuVWXyz"
+GOOGLE_SERVICE_ACCOUNT_EMAIL="rock-birthday-bot@your-project.iam.gserviceaccount.com"
+GOOGLE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+
+# Secret for manual /test endpoint (Authorization: Bearer <TEST_SECRET>)
+TEST_SECRET="replace-with-random-test-secret"

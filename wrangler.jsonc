@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "rock-birthday-bot",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "triggers": {
+    // 19:00 UTC = 00:00 Asia/Almaty (UTC+5, no DST in Kazakhstan)
+    "crons": ["0 19 * * *"]
+  },
+  "kv_namespaces": [
+    {
+      "binding": "BIRTHDAY_KV",
+      "id": "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}
