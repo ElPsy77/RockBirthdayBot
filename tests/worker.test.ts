@@ -175,7 +175,7 @@ describe("RockBirthdayBot Worker", () => {
     const dryRes = await worker.fetch(
       new Request("https://worker.dev/test?date=2026-04-15&dryRun=1", {
         method: "POST",
-        headers: { Authorization: "Bearer super-secret" },
+        headers: { "X-Test-Secret": "super-secret" },
       }),
       env,
       ctx,

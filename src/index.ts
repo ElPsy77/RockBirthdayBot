@@ -305,9 +305,14 @@ export function createWorkerHandler(options: WorkerOptions = {}) {
       }
 
       if (url.pathname === "/test" && request.method === "POST") {
-        const authHeader = request.headers.get("Authorization") ?? "";
-        const expected = `Bearer ${env.TEST_SECRET}`;
-        if (!env.TEST_SECRET || !timingSafeEqual(authHeader, expected)) {
+        const secret = env.TEST_SECRET?.trim() ?? "";
+        const authHeader = request.headers.get("Authorization")?.trim() ?? "";
+        const headerSecret = request.headers.get("X-Test-Secret")?.trim() ?? "";
+        const isAuthorized =
+          Boolean(secret) &&
+          (timingSafeEqual(authHeader, `Bearer ${secret}`) ||
+            timingSafeEqual(headerSecret, secret));
+        if (!isAuthorized) {
           return new Response("Unauthorized", { status: 401 });
         }
 
